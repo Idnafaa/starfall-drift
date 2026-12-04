@@ -1,29 +1,34 @@
 // The galaxy and the ship: pure rules, no canvas, no browser. A seeded
-// chart of fifteen systems is grown once; the player hops between them,
-// charts them, lands on their planets and hauls lost relics home. The
-// game is turn based, so every verb just returns a short result code and
+// chart of sixteen systems is grown on a jittered grid; the player hops
+// between them, charts them, probes them with deep scans, lands on their
+// planets and hauls lost relics home. Some systems sit inside nebulae,
+// and a nebula drags an extra fuel off any ship that flies into it. The
+// game is turn based, so every verb returns a short result code and
 // appends a line to the ship's log.
 import { CHART, LOG_KEEP, SHIP_STATS } from './tuning.js';
-import { between, nextInt, pickOne } from './seed.js';
+import { between, nextInt, pickOne, shuffled } from './seed.js';
 
-const FIRST = ['Dra', 'Kel', 'Thal', 'Osk', 'Vey', 'Ryn', 'Cael', 'Ily', 'Bex', 'Nor', 'Zha', 'Umb', 'Syl', 'Tor', 'Wen'];
-const SECOND = ['ara', 'eth', 'on', 'ia', 'yx', 'or', 'en', 'iel', 'ath', 'ova', 'il', 'um'];
-const ROMAN = ['I', 'II', 'III'];
-const WORLDS = [
-  { type: 'lava', label: 'Lava world', color: '#ff8a5c' },
-  { type: 'tide', label: 'Tide world', color: '#4fa8ff' },
-  { type: 'jungle', label: 'Jungle world', color: '#6fe08a' },
-  { type: 'dust', label: 'Dust world', color: '#c9b48f' },
-  { type: 'prism', label: 'Prism world', color: '#c99aff' },
-  { type: 'glacier', label: 'Glacier world', color: '#bfe9ff' },
+const OPENERS = ['Ash', 'Bel', 'Cor', 'Del', 'Esk', 'Fal', 'Gor', 'Hal', 'Isk', 'Jor', 'Kal', 'Lun', 'Mor', 'Nes', 'Obr', 'Pel'];
+const ENDINGS = ['a', 'e', 'i', 'o', 'u', 'ar', 'en', 'is', 'or', 'um', 'ax', 'eth'];
+const GREEK = ['Alpha', 'Beta', 'Gamma'];
+const KINDS = [
+  { type: 'ash', label: 'Ash world', color: '#d8c9a8', find: 'Grey dunes shift under a sky full of falling cinders.' },
+  { type: 'coral', label: 'Coral world', color: '#ff7d9c', find: 'Reefs of living crystal sing when the wind crosses them.' },
+  { type: 'storm', label: 'Storm world', color: '#8fb7ff', find: 'Lightning walks the cloud-tops in slow, bright rivers.' },
+  { type: 'frost', label: 'Frost world', color: '#cfeeff', find: 'Frozen seas groan beneath a thin skin of blue ice.' },
+  { type: 'ember', label: 'Ember world', color: '#ff9a4d', find: 'The ground glows faintly where old lava sleeps.' },
+  { type: 'hollow', label: 'Hollow world', color: '#b9a7ff', find: 'Cave mouths breathe cold air from deep below.' },
+  { type: 'mire', label: 'Mire world', color: '#7fc98a', find: 'Bioluminescent spores drift over black, still water.' },
+  { type: 'crystal', label: 'Crystal world', color: '#ffe9a8', find: 'Shard forests chime softly in the thin wind.' },
 ];
-const HAZARDS = [
-  { line: 'A drifting beacon hums an old survey song. +6 data.', data: 6, hull: 0, fuel: 0 },
-  { line: 'Micrometeorites rake the bow on the way in.', data: 0, hull: -9, fuel: 0 },
-  { line: 'You skim a comet tail and top up the tanks.', data: 0, hull: 0, fuel: 10 },
-  { line: 'A silent wreck gives up its charts. +10 data.', data: 10, hull: 0, fuel: 0 },
-  { line: 'Solar weather batters the shields.', data: 0, hull: -6, fuel: 0 },
-  { line: 'An unlisted cache floats in the dark. +4 data, +6 fuel.', data: 4, hull: 0, fuel: 6 },
+const ODDITIES = [
+  { line: 'A derelict freighter offers its manifest. +8 data.', data: 8, hull: 0, fuel: 0 },
+  { line: 'Gravel storm peppers the hull plates.', data: 0, hull: -8, fuel: 0 },
+  { line: 'You ride a solar gust and save fuel. +8 fuel.', data: 0, hull: 0, fuel: 8 },
+  { line: 'A lone buoy broadcasts a star atlas. +12 data.', data: 12, hull: 0, fuel: 0 },
+  { line: 'Radiation flares scorch the outer shielding.', data: 0, hull: -7, fuel: 0 },
+  { line: 'A frozen comet yields drinkable ice. +5 fuel, +3 data.', data: 3, hull: 0, fuel: 5 },
+  { line: 'Ghost signals play a lullaby on the comms. +4 data.', data: 4, hull: 0, fuel: 0 },
 ];
 
 export const RESULT = {
@@ -35,51 +40,66 @@ export const RESULT = {
   barren: 'nothing',
 };
 
-export function jumpFuel(from, to) {
-  const dx = from.x - to.x;
-  const dy = from.y - to.y;
-  return Math.max(2, Math.ceil(Math.hypot(dx, dy) * SHIP_STATS.burnPerPixel));
+export function travelCost(from, to) {
+  const dist = Math.hypot(from.x - to.x, from.y - to.y);
+  let price = Math.max(2, Math.ceil(dist * SHIP_STATS.burnPerPixel));
+  if (to.nebula) price += SHIP_STATS.nebulaSurcharge;
+  return price;
 }
 
 export function buildGalaxy(rng) {
+  const cols = 4;
+  const rows = 4;
+  const cellW = (CHART.right - CHART.left) / cols;
+  const cellH = (CHART.bottom - CHART.top) / rows;
   const spots = [];
-  let tries = 0;
-  while (spots.length < CHART.systemCount && tries < 5000) {
-    tries += 1;
-    const x = between(rng, CHART.edgeX, 1280 - CHART.edgeX - 330);
-    const y = between(rng, CHART.topY, 720 - CHART.bottomY);
-    if (spots.some((s) => Math.hypot(s.x - x, s.y - y) < CHART.minSpacing)) continue;
-    spots.push({ x, y });
+  for (let row = 0; row < rows; row += 1) {
+    for (let col = 0; col < cols; col += 1) {
+      const cx = CHART.left + col * cellW + cellW / 2 + between(rng, -52, 52);
+      const cy = CHART.top + row * cellH + cellH / 2 + between(rng, -26, 26);
+      spots.push({ x: Math.round(cx), y: Math.round(cy) });
+    }
   }
-  // Home is the westernmost system; depots are spread by index so a
-  // limping ship is never more than a couple of hops from fuel.
+  // Home is the westernmost system; depots land on a fixed rhythm so a
+  // limping ship is never far from fuel; nebulae drift in at random and
+  // cost an extra fuel to enter.
   spots.sort((a, b) => a.x - b.x);
-  const taken = new Set();
+  const usedNames = new Set();
   spots.forEach((s, i) => {
-    let name = pickOne(rng, FIRST) + pickOne(rng, SECOND);
-    while (taken.has(name)) name = pickOne(rng, FIRST) + pickOne(rng, SECOND);
-    taken.add(name);
+    let name = pickOne(rng, OPENERS) + pickOne(rng, ENDINGS);
+    while (usedNames.has(name)) name = pickOne(rng, OPENERS) + pickOne(rng, ENDINGS);
+    usedNames.add(name);
     s.id = i;
     s.name = name;
-    s.depot = i % 4 === 2;
     s.home = i === 0;
+    s.depot = i % 5 === 3;
+    s.nebula = !s.home && !s.depot && rng() < CHART.nebulaChance;
     s.charted = s.home;
     s.seen = s.home;
+    s.probed = false;
     s.relicGone = false;
-    const count = 1 + nextInt(rng, 3);
+    const roll = rng();
+    const count = roll < 0.35 ? 1 : roll < 0.7 ? 2 : 3;
     s.planets = [];
     for (let p = 0; p < count; p += 1) {
-      const base = pickOne(rng, WORLDS);
-      s.planets.push({ ...base, name: `${name} ${ROMAN[p]}`, size: between(rng, 13, 26), landed: false, relic: false, claimed: false });
+      const kind = pickOne(rng, KINDS);
+      s.planets.push({
+        ...kind,
+        name: `${name} ${GREEK[p]}`,
+        size: between(rng, 12, 24),
+        landed: false,
+        relic: false,
+        claimed: false,
+      });
     }
   });
-  // Relics hide on planets of the far systems, so the player has to cross
-  // the chart; home and its neighbour stay clean.
-  const far = spots.slice(3);
+  // Relics sleep on planets of the far half, shuffled so no two seeds
+  // hide them in the same pattern; home and its nearest neighbours stay
+  // clean, so the player has to cross the chart to find them.
+  const far = shuffled(rng, spots.slice(4));
   for (let n = 0; n < CHART.relicSystems && n < far.length; n += 1) {
-    const host = far[Math.floor((n * far.length) / CHART.relicSystems)];
-    const planet = host.planets[Math.floor(rng() * host.planets.length)];
-    planet.relic = true;
+    const host = far[n];
+    host.planets[Math.floor(rng() * host.planets.length)].relic = true;
   }
 
   const game = {
@@ -93,7 +113,7 @@ export function buildGalaxy(rng) {
     hops: 0,
     finished: false,
     victory: false,
-    log: ['Chart plotted. Five lost relics wait in the far systems.'],
+    log: ['Chart plotted. Six relic echoes hide somewhere in the far systems.'],
   };
 
   function note(line) {
@@ -105,20 +125,20 @@ export function buildGalaxy(rng) {
     if (game.relics >= CHART.relicsToWin) {
       game.finished = true;
       game.victory = true;
-      note('The set is complete. The Drift remembers your name.');
+      note('The set is complete — five relics hum in the hold.');
     } else if (game.hull <= 0) {
       game.finished = true;
-      note('Hull breached. The ship goes dark among the stars.');
+      note('Hull failure. The Drift keeps the ship now.');
     } else if (game.fuel <= 0 && !spots[game.at].depot) {
       game.finished = true;
-      note('Tanks dry with no depot in reach. Adrift.');
+      note('Tanks empty and no depot here. Adrift.');
     }
   }
 
   function jump(id) {
     if (game.finished || id === game.at) return RESULT.samePlace;
     const dest = spots[id];
-    const price = jumpFuel(spots[game.at], dest);
+    const price = travelCost(spots[game.at], dest);
     if (price > game.fuel) {
       note(`Not enough fuel for ${dest.name} (needs ${price}).`);
       return RESULT.dry;
@@ -132,14 +152,14 @@ export function buildGalaxy(rng) {
       game.data += 2;
       note(`First arrival at ${dest.name}. +2 data.`);
     } else {
-      note(`Jumped to ${dest.name}. -${price} fuel.`);
+      note(`Jumped to ${dest.name}. -${price} fuel${dest.nebula ? ' (nebula drag +1)' : ''}.`);
     }
     if (rng() < CHART.anomalyChance) {
-      const h = pickOne(rng, HAZARDS);
-      game.data = Math.max(0, game.data + h.data);
-      game.hull = Math.max(0, game.hull + h.hull);
-      game.fuel = Math.min(SHIP_STATS.fuelCapacity, game.fuel + h.fuel);
-      note(`Anomaly: ${h.line}`);
+      const odd = pickOne(rng, ODDITIES);
+      game.data = Math.max(0, game.data + odd.data);
+      game.hull = Math.max(0, game.hull + odd.hull);
+      game.fuel = Math.min(SHIP_STATS.fuelCapacity, game.fuel + odd.fuel);
+      note(`Anomaly: ${odd.line}`);
     }
     settle();
     return RESULT.ok;
@@ -150,15 +170,33 @@ export function buildGalaxy(rng) {
     const here = spots[game.at];
     if (here.charted) return RESULT.already;
     if (game.fuel < SHIP_STATS.chartCost) {
-      note('Charting needs 2 fuel.');
+      note('Charting needs 3 fuel.');
       return RESULT.dry;
     }
     game.fuel -= SHIP_STATS.chartCost;
     here.charted = true;
-    const relicHere = here.planets.some((p) => p.relic && !p.claimed);
-    note(relicHere
-      ? `Scan of ${here.name}: a relic signature hums below.`
-      : `Scan of ${here.name}: ${here.planets.length} planet(s), no relic.`);
+    const echo = here.planets.some((p) => p.relic && !p.claimed);
+    note(echo
+      ? `Chart of ${here.name}: a relic signature hums below.`
+      : `Chart of ${here.name}: ${here.planets.length} planet(s), no relic.`);
+    settle();
+    return RESULT.ok;
+  }
+
+  function deepScan() {
+    if (game.finished) return RESULT.already;
+    const here = spots[game.at];
+    if (here.charted || here.probed) return RESULT.already;
+    if (game.fuel < SHIP_STATS.deepScanCost) {
+      note('A deep scan needs 4 fuel.');
+      return RESULT.dry;
+    }
+    game.fuel -= SHIP_STATS.deepScanCost;
+    here.probed = true;
+    const echo = here.planets.some((p) => p.relic && !p.claimed);
+    note(echo
+      ? `Deep scan of ${here.name}: a relic echo pulses below the clouds.`
+      : `Deep scan of ${here.name}: quiet. No relic echo.`);
     settle();
     return RESULT.ok;
   }
@@ -180,7 +218,7 @@ export function buildGalaxy(rng) {
     } else {
       const gain = 2 + nextInt(rng, 4);
       game.data += gain;
-      note(`Surveyed ${planet.name}, a ${planet.label.toLowerCase()}. +${gain} data.`);
+      note(`Surveyed ${planet.name} — ${planet.find} +${gain} data.`);
     }
     settle();
     return RESULT.ok;
@@ -192,9 +230,9 @@ export function buildGalaxy(rng) {
     if (!here.depot) return RESULT.barren;
     if (game.fuel >= SHIP_STATS.fuelCapacity) return RESULT.already;
     game.fuel = SHIP_STATS.fuelCapacity;
-    note(`Docked at ${here.name} depot. Tanks full.`);
+    note(`Refuelled at the ${here.name} depot. Tanks full.`);
     return RESULT.ok;
   }
 
-  return { game, jump, chart, land, dock, note };
+  return { game, jump, chart, deepScan, land, dock, note };
 }

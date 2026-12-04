@@ -1,7 +1,7 @@
 // Keys and clicks, translated into plain actions the boot loop drains
 // once per frame. Arrows or WASD move the cursor across the chart; the
 // letter keys are the ship's verbs. S moves the cursor down, so scanning
-// lives on C (chart) — the help line in the game says so.
+// lives on C (chart) and the deep probe lives on X.
 export const ACTION = {
   confirm: 'confirm',
   up: 'up',
@@ -9,6 +9,7 @@ export const ACTION = {
   left: 'left',
   right: 'right',
   chart: 'chart',
+  deepscan: 'deepscan',
   dock: 'dock',
   pause: 'pause',
   restart: 'restart',
@@ -17,7 +18,7 @@ export const ACTION = {
   land3: 'land3',
 };
 
-const KEYS = new Map([
+const BINDINGS = [
   ['Enter', ACTION.confirm],
   ['Space', ACTION.confirm],
   ['ArrowUp', ACTION.up],
@@ -29,6 +30,7 @@ const KEYS = new Map([
   ['ArrowRight', ACTION.right],
   ['KeyD', ACTION.right],
   ['KeyC', ACTION.chart],
+  ['KeyX', ACTION.deepscan],
   ['KeyF', ACTION.dock],
   ['KeyP', ACTION.pause],
   ['Escape', ACTION.pause],
@@ -36,7 +38,8 @@ const KEYS = new Map([
   ['Digit1', ACTION.land1],
   ['Digit2', ACTION.land2],
   ['Digit3', ACTION.land3],
-]);
+];
+const KEYS = new Map(BINDINGS);
 
 export function bindControls(canvas, onTap) {
   const pending = [];

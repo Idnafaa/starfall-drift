@@ -1,21 +1,22 @@
 // Staged scenes for the screenshots (?shot=start|play|end&seed=N). Each
-// scene drives the real verbs — jump, chart, land — so a capture is always
-// the game as it truly plays, never a mock-up.
+// scene drives the real verbs — jump, deep scan, chart, land — so a
+// capture is always the game as it truly plays, never a mock-up.
 import { VIEW } from './paint.js';
 
-function closestRelicSystem(world) {
+function nearestRelic(world) {
   const { game } = world;
+  const here = game.systems[game.at];
   let bestId = -1;
   let bestDist = Infinity;
-  game.systems.forEach((s) => {
-    if (!s.planets.some((p) => p.relic && !p.claimed)) return;
-    const d = Math.hypot(s.x - game.systems[game.at].x, s.y - game.systems[game.at].y);
+  for (const s of game.systems) {
+    if (!s.planets.some((p) => p.relic && !p.claimed)) continue;
+    const d = Math.hypot(s.x - here.x, s.y - here.y);
     if (d < bestDist) { bestDist = d; bestId = s.id; }
-  });
+  }
   return bestId;
 }
 
-function hopToDepot(world) {
+function refuelStop(world) {
   const { game } = world;
   const depot = game.systems.findIndex((s) => s.depot && s.id !== game.at);
   if (depot < 0 || world.jump(depot) !== 'ok') return false;
@@ -23,16 +24,28 @@ function hopToDepot(world) {
   return true;
 }
 
+function workSystem(world) {
+  // Probe first when the tanks allow it, then chart, then land on the
+  // relic world if there is one — otherwise survey the first planet.
+  const { game } = world;
+  const here = game.systems[game.at];
+  if (!here.charted && game.fuel > 40) world.deepScan();
+  if (!here.charted) world.chart();
+  const relicIdx = here.planets.findIndex((p) => p.relic && !p.claimed);
+  world.land(relicIdx >= 0 ? relicIdx : 0);
+}
+
 export function stageScene(name, world) {
   const { game } = world;
   if (name === 'play') {
     // One honest expedition leg: hop toward the nearest relic system
-    // (via a depot if the direct jump is out of reach), chart and land.
-    for (let hop = 0; hop < 4; hop += 1) {
-      const target = closestRelicSystem(world);
+    // (via a depot if the direct jump is out of reach), probe, chart
+    // and land.
+    for (let leg = 0; leg < 5; leg += 1) {
+      const target = nearestRelic(world);
       if (target < 0 || target === game.at) break;
       if (world.jump(target) !== 'ok') {
-        if (!hopToDepot(world)) {
+        if (!refuelStop(world)) {
           // Stranded where we are: chart the local system anyway, so the
           // mid-game shot still shows a surveyed panel and a live log.
           world.chart();
@@ -40,9 +53,7 @@ export function stageScene(name, world) {
         }
         continue;
       }
-      world.chart();
-      const idx = game.systems[game.at].planets.findIndex((p) => p.relic);
-      world.land(idx >= 0 ? idx : 0);
+      workSystem(world);
       break;
     }
     game.cursor = game.at;
@@ -51,17 +62,18 @@ export function stageScene(name, world) {
   if (name === 'end') {
     // Play a full winning run with the real verbs, however many hops it
     // takes, then let the victory veil speak for itself.
-    for (let hop = 0; hop < 40 && !game.finished; hop += 1) {
+    for (let leg = 0; leg < 48 && !game.finished; leg += 1) {
       const here = game.systems[game.at];
       const local = here.planets.findIndex((p) => p.relic && !p.claimed);
       if (local >= 0) {
-        if (!here.charted) world.chart();
-        world.land(local);
+        const before = game.relics;
+        workSystem(world);
+        if (game.relics === before && !refuelStop(world)) break;
         continue;
       }
-      const target = closestRelicSystem(world);
+      const target = nearestRelic(world);
       if (target < 0) break;
-      if (world.jump(target) !== 'ok' && !hopToDepot(world)) break;
+      if (world.jump(target) !== 'ok' && !refuelStop(world)) break;
     }
     return { view: VIEW.over, best: game.relics };
   }
